@@ -174,12 +174,6 @@ generate_synopsis() {
             # Skip empty lines
             [ -z "$game_path" ] && continue
 
-            # Verify permissions for the game path
-            if [ ! -r "$EMUSTATION_PATH$game_path" ]; then
-                echo -e "${YELLOW}Warning: Game file not readable '$game_path'. Skipping...${NC}"
-                continue
-            fi
-
             # Extract the base name for the output file
             base_name=$(basename "${game_path%.*}")
             output_file_path="$destination_path/$base_name.txt"
