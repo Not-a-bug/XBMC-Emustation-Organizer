@@ -19,6 +19,7 @@ MAX_ROM_NAME_LEN=38
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 CYAN='\033[0;36m'
+YELLOW='\033[1;33m'
 NC='\033[0m' # Escape sequence
 
 #################################
@@ -43,6 +44,23 @@ test_input_parameters() {
     if [ ! -d "$ROMS_PATH" ]; then
         echo -e "${RED}Error: Directory '$ROMS_PATH' does not exist.${NC}"
         echo -e "${RED}Check your directory structure, it should be '<path_to_your_emustation/roms/<console_name>'.${NC}"
+        exit 1
+    fi
+
+    # Check that xmllint is available
+    if ! command -v xmllint &> /dev/null; then
+        echo -e "${RED}Error: xmllint could not be found. Please install libxml2-utils.${NC}"
+        exit 1
+    fi
+
+    # Verify permissions for emustation path
+    if [ ! -r "$EMUSTATION_PATH" ]; then
+        echo -e "${RED}Error: No read permission for emustation path '$EMUSTATION_PATH'.${NC}"
+        exit 1
+    fi
+
+    if [ ! -w "$EMUSTATION_PATH" ]; then
+        echo -e "${RED}Error: No write permission for emustation path '$EMUSTATION_PATH'.${NC}"
         exit 1
     fi
 }
@@ -70,16 +88,39 @@ move_media_script() {
             continue
         fi
 
+        # Verify permissions for source directory
+        if [ ! -r "$source_media_path" ]; then
+            echo -e "${RED}Error: No read permission for media path '$source_media_path'. Skipping...${NC}"
+            continue
+        fi
+
         # Create the destination folder
         if [ ! -d "$destination_path" ]; then
             mkdir -p "$destination_path"
+            if [ $? -ne 0 ]; then
+                echo -e "${RED}Error: Could not create directory '$destination_path'. Skipping...${NC}"
+                continue
+            fi
+        fi
+
+        # Verify permissions for destination directory
+        if [ ! -w "$destination_path" ]; then
+            echo -e "${RED}Error: No write permission for destination path '$destination_path'. Skipping...${NC}"
+            continue
         fi
 
         # Move the media files
         mv "$source_media_path"/* "$destination_path/"
+        if [ $? -ne 0 ]; then
+            echo -e "${RED}Error: Failed to move media files from '$source_media_path' to '$destination_path'.${NC}"
+            continue
+        fi
 
         # Delete media folder
         rmdir "$source_media_path"
+        if [ $? -ne 0 ]; then
+            echo -e "${RED}Warning: Could not delete the source media directory '$source_media_path'.${NC}"
+        fi
     done
 
     echo -e "${GREEN}Media folders have been moved successfully.${NC}"
@@ -91,6 +132,10 @@ generate_synopsis() {
     if [ -d "$SYNOPSIS_PATH" ]; then
         echo -e "${YELLOW}Clearing existing synopsis directory: $SYNOPSIS_PATH${NC}"
         rm -rf "$SYNOPSIS_PATH"/*
+        if [ $? -ne 0 ]; then
+            echo -e "${RED}Error: Could not clear synopsis directory '$SYNOPSIS_PATH'.${NC}"
+            exit 1
+        fi
     fi
 
     # Get all system directories inside emustation/roms
@@ -105,13 +150,35 @@ generate_synopsis() {
             continue
         fi
 
+        # Verify permissions for gamelist.xml
+        if [ ! -r "$gamelist_path" ]; then
+            echo -e "${RED}Error: No read permission for gamelist.xml '$gamelist_path'. Skipping...${NC}"
+            continue
+        fi
+
         # Create the destination folder
         mkdir -p "$destination_path"
+        if [ $? -ne 0 ]; then
+            echo -e "${RED}Error: Could not create synopsis directory '$destination_path'. Skipping...${NC}"
+            continue
+        fi
+
+        # Verify permissions for destination directory
+        if [ ! -w "$destination_path" ]; then
+            echo -e "${RED}Error: No write permission for synopsis directory '$destination_path'. Skipping...${NC}"
+            continue
+        fi
 
         # Use xmllint to extract all game entries
         while IFS= read -r game_path; do
             # Skip empty lines
             [ -z "$game_path" ] && continue
+
+            # Verify permissions for the game path
+            if [ ! -r "$EMUSTATION_PATH$game_path" ]; then
+                echo -e "${YELLOW}Warning: Game file not readable '$game_path'. Skipping...${NC}"
+                continue
+            fi
 
             # Extract the base name for the output file
             base_name=$(basename "${game_path%.*}")
@@ -135,10 +202,18 @@ generate_synopsis() {
 
             # Write output
             echo -e "Filename: $base_name\nName: $text_name\nRating: $text_rating\nRelease Year: ${text_release_date:0:4}\nDeveloper: $text_developer\nPublisher: $text_publisher\nGenre: $text_genre\nPlayers: $text_players\n_________________________\n$text_description" > "$output_file_path"
+            
+            # Verify file was written successfully
+            if [ $? -ne 0 ]; then
+                echo -e "${RED}Error: Could not write synopsis file '$output_file_path'.${NC}"
+            fi
         done < <(xmllint --xpath "//game/path/text()" "$gamelist_path")
 
         # Delete gamelist.xml file
         rm -f "$gamelist_path"
+        if [ $? -ne 0 ]; then
+            echo -e "${RED}Warning: Could not delete gamelist.xml '$gamelist_path'.${NC}"
+        fi
     done
 
     echo -e "${GREEN}Synopsis files have been generated successfully.${NC}"
@@ -148,15 +223,27 @@ rename_files() {
 
     # Process all files recursively
     while IFS= read -r -d '' file; do
+        # Skip directories 
+        [ -d "$file" ] && continue
+        
         # Get the filename without the path
         filename="$(basename "$file")"
+
+        # Skip if file is empty or has no name
+        [ -z "$filename" ] && continue
+
+        # Verify permissions for source file  
+        if [ ! -r "$file" ]; then
+            echo -e "${YELLOW}Warning: No read permission for file '$file'. Skipping...${NC}"
+            continue
+        fi
 
         # Process the filename in one go
         new_name="$(echo "$filename" | sed -E '
             s:\[.*?\]::g;  # Remove brackets
             s:\(.*?\)::g;  # Remove parentheses
             s:\s+$::;      # Trim trailing spaces
-            s:\s+\.:\.:g   # generate_synopsisRemove spaces before the extension
+            s:\s+\.:\.:g   # Remove spaces before the extension
         ')"
 
         # Check if the filename length (without the extension) exceeds the maximum length
@@ -166,8 +253,23 @@ rename_files() {
             new_name="${name_without_extension:0:$MAX_ROM_NAME_LEN}.${extension}"
         fi
 
-        # Rename the file
-        mv -v "$file" "$(dirname "$file")/$new_name" 1>/dev/null
+        # Only rename if the filename actually changed
+        if [ "$filename" != "$new_name" ]; then
+            # Verify destination path permissions
+            dir_path=$(dirname "$file")
+            if [ ! -w "$dir_path" ]; then
+                echo -e "${YELLOW}Warning: No write permission for directory '$dir_path'. Skipping rename of '$filename'...${NC}"
+                continue
+            fi
+            
+            # Rename the file
+            mv "$file" "$dir_path/$new_name"
+            if [ $? -ne 0 ]; then
+                echo -e "${RED}Error: Failed to rename '$filename' to '$new_name'.${NC}"
+                continue
+            fi
+            echo -e "Renamed: $filename -> $new_name"
+        fi
     done < <(find "$EMUSTATION_PATH" -type f -print0)
 
     echo -e "${GREEN}Files have been renamed successfully.${NC}"
@@ -178,6 +280,9 @@ rename_files() {
 #################################
 
 main() {
+    # Validate input parameters first
+    test_input_parameters
+    
     echo -e "\n${CYAN}# Starting to move media folders...${NC}"
     move_media_script
 
